@@ -1,10 +1,10 @@
 use crate::error::GoldenPayError;
 use crate::models::{
     CategoryFilter, CategoryFilterOption, CategoryFilterType, CategoryNode, CategorySubcategory,
-    CategorySubcategoryType, ChatMessage, MarketOffer, Offer, OfferDetails, OfferEdit, OfferField,
-    OfferFieldOption, OfferFieldType, OrderInfo, OrderPage, OrderStatus, PriceCalculation,
-    ProfileReview, Review, RunnerChatMessage, RunnerChatNode, RunnerObject, RunnerOrdersCounters,
-    RunnerUnknownObject, UserInfo,
+    CategorySubcategoryType, ChatListItem, ChatMessage, MarketOffer, Offer, OfferDetails,
+    OfferEdit, OfferField, OfferFieldOption, OfferFieldType, OrderInfo, OrderPage, OrderStatus,
+    PriceCalculation, ProfileReview, Review, RunnerChatMessage, RunnerChatNode, RunnerObject,
+    RunnerOrdersCounters, RunnerUnknownObject, UserInfo,
 };
 use crate::utils::extract_phpsessid;
 use regex::Regex;
@@ -1392,7 +1392,10 @@ mod tests {
         assert_eq!(tree[0].children.len(), 2);
         assert_eq!(tree[0].children[0].id, 3487);
         assert_eq!(tree[1].id, 49);
-        assert_eq!(tree[1].subcategory_type, Some(CategorySubcategoryType::Chips));
+        assert_eq!(
+            tree[1].subcategory_type,
+            Some(CategorySubcategoryType::Chips)
+        );
         assert_eq!(tree[1].children.len(), 1);
     }
 
@@ -1422,9 +1425,16 @@ mod tests {
             return;
         };
         let tree = parse_category_tree(&html);
-        assert!(!tree.is_empty(), "category tree should not be empty for real homepage");
+        assert!(
+            !tree.is_empty(),
+            "category tree should not be empty for real homepage"
+        );
         // Should parse many games (homepage has hundreds)
-        assert!(tree.len() > 50, "expected >50 top-level games, got {}", tree.len());
+        assert!(
+            tree.len() > 50,
+            "expected >50 top-level games, got {}",
+            tree.len()
+        );
         // First entry should have children
         assert!(!tree[0].children.is_empty());
     }
@@ -1478,4 +1488,82 @@ pub fn parse_profile_reviews(html: &str) -> Vec<ProfileReview> {
         }
     }
     reviews
+}
+
+/// Extracts chat conversations from the `/chat/` page.
+pub fn parse_chat_list(html_content: &str) -> Vec<ChatListItem> {
+    let document = Html::parse_document(html_content);
+    let item_selector = Selector::parse("a[data-chat-id]").unwrap();
+    let player_selector = Selector::parse(".contact-player-name").unwrap();
+    let media_selector = Selector::parse(".media-user-name").unwrap();
+    let desc_selector = Selector::parse(".contact-item-description").unwrap();
+    let msg_selector = Selector::parse(".contact-item-message").unwrap();
+
+    let mut chats = Vec::new();
+    for el in document.select(&item_selector) {
+        let Some(chat_id) = el.value().attr("data-chat-id").map(str::trim) else {
+            continue;
+        };
+        if chat_id.is_empty() {
+            continue;
+        }
+        let unread = el.value().classes().any(|c| c == "unread");
+        let name = el
+            .select(&player_selector)
+            .next()
+            .or_else(|| el.select(&media_selector).next())
+            .map(|n| n.text().collect::<String>().trim().to_string())
+            .unwrap_or_default();
+        let description = el
+            .select(&desc_selector)
+            .next()
+            .map(|n| n.text().collect::<String>().trim().to_string())
+            .unwrap_or_default();
+        let last_message = el
+            .select(&msg_selector)
+            .next()
+            .map(|n| n.text().collect::<String>().trim().to_string())
+            .unwrap_or_default();
+
+        chats.push(ChatListItem {
+            chat_id: chat_id.to_string(),
+            name,
+            description,
+            last_message,
+            unread,
+        });
+    }
+    chats
+}
+
+#[cfg(test)]
+mod chat_list_tests {
+    use super::parse_chat_list;
+
+    #[test]
+    fn parses_chat_list_items() {
+        let html = r#"
+        <div class="contact-list">
+            <a class="contact-item unread" data-chat-id="users-1-2">
+                <div class="media-user-name">Alice</div>
+                <div class="contact-item-description">Order #ABC</div>
+                <div class="contact-item-message">Hello!</div>
+            </a>
+            <a class="contact-item" data-chat-id="users-1-3">
+                <div class="contact-player-name">Bob</div>
+                <div class="contact-item-message">Thanks</div>
+            </a>
+        </div>
+        "#;
+        let items = parse_chat_list(html);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].chat_id, "users-1-2");
+        assert_eq!(items[0].name, "Alice");
+        assert_eq!(items[0].description, "Order #ABC");
+        assert_eq!(items[0].last_message, "Hello!");
+        assert!(items[0].unread);
+        assert_eq!(items[1].chat_id, "users-1-3");
+        assert_eq!(items[1].name, "Bob");
+        assert!(!items[1].unread);
+    }
 }

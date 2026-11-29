@@ -4,25 +4,56 @@ use crate::config::GoldenPayConfig;
 use crate::error::GoldenPayError;
 use crate::models::FetchOrderOptions;
 use crate::models::{
-    CategoryFilter, CategoryNode, CategorySubcategory, ChatMessage, MarketOffer, Offer,
-    OfferDetails, OfferEdit, OfferSaveResponse, OrderInfo, OrderPage, PriceCalculation,
+    CategoryFilter, CategoryNode, CategorySubcategory, ChatListItem, ChatMessage, MarketOffer,
+    Offer, OfferDetails, OfferEdit, OfferSaveResponse, OrderInfo, OrderPage, PriceCalculation,
     ProfileReview, RaiseOffersResponse, RunnerResponse, StoreStatistics, UserInfo, WithdrawRequest,
 };
 use crate::offer::OfferEditBuilder;
 use crate::parser::{
     parse_balance, parse_category_filters, parse_category_subcategories, parse_category_tree,
-    parse_chat_messages, parse_market_offers, parse_my_offers, parse_offer_details,
-    parse_order_page, parse_orders, parse_price_calculation, parse_profile_reviews,
-    parse_runner_objects, parse_user,
+    parse_chat_list, parse_chat_messages, parse_market_offers, parse_my_offers,
+    parse_offer_details, parse_order_page, parse_orders, parse_price_calculation,
+    parse_profile_reviews, parse_runner_objects, parse_user,
 };
 use crate::urls::Urls;
 use crate::utils::{random_tag, retry_sleep};
-use reqwest::header::{ACCEPT, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, SET_COOKIE, USER_AGENT};
+use reqwest::header::{
+    ACCEPT, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, RETRY_AFTER, SET_COOKIE, USER_AGENT,
+};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
+
+/// Atomic request counters updated by [`GoldenPay`] and [`GoldenPaySession`].
+#[derive(Debug, Default)]
+pub struct Metrics {
+    pub requests: AtomicI64,
+    pub retries: AtomicI64,
+    pub errors: AtomicI64,
+}
+
+/// Immutable point-in-time snapshot of [`Metrics`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MetricsSnapshot {
+    pub requests: i64,
+    pub retries: i64,
+    pub errors: i64,
+}
+
+impl Metrics {
+    /// Returns a point-in-time snapshot of the counters.
+    #[must_use]
+    pub fn snapshot(&self) -> MetricsSnapshot {
+        MetricsSnapshot {
+            requests: self.requests.load(Ordering::Relaxed),
+            retries: self.retries.load(Ordering::Relaxed),
+            errors: self.errors.load(Ordering::Relaxed),
+        }
+    }
+}
 
 /// A reusable HTTP client for the `FunPay` API.
 ///
@@ -33,6 +64,7 @@ pub struct GoldenPay {
     http: Client,
     config: GoldenPayConfig,
     urls: Urls,
+    metrics: Arc<Metrics>,
 }
 
 /// An authenticated `FunPay` session tied to a seller account.
@@ -46,6 +78,7 @@ pub struct GoldenPaySession {
     urls: Urls,
     user: UserInfo,
     rate_limiter: Option<Arc<Semaphore>>,
+    metrics: Arc<Metrics>,
 }
 
 impl GoldenPay {
@@ -66,7 +99,14 @@ impl GoldenPay {
             http: builder.build()?,
             urls: Urls::new(config.base_url.clone()),
             config,
+            metrics: Arc::new(Metrics::default()),
         })
+    }
+
+    /// Returns live client request metrics.
+    #[must_use]
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
     }
 
     /// Returns the immutable runtime configuration.
@@ -113,6 +153,7 @@ impl GoldenPay {
                 .config
                 .max_concurrent_requests
                 .map(|max| Arc::new(Semaphore::new(max.get()))),
+            metrics: Arc::clone(&self.metrics),
         })
     }
 
@@ -120,7 +161,7 @@ impl GoldenPay {
     where
         F: Fn() -> reqwest::RequestBuilder,
     {
-        request_with_retry(&self.config, build).await
+        request_with_retry(&self.config, &self.metrics, build).await
     }
 
     /// Checks if the configured proxy works correctly by requesting the home page.
@@ -163,6 +204,12 @@ impl GoldenPaySession {
     #[must_use]
     pub fn config(&self) -> &GoldenPayConfig {
         &self.config
+    }
+
+    /// Returns live client request metrics.
+    #[must_use]
+    pub fn metrics(&self) -> &Metrics {
+        &self.metrics
     }
 
     /// Sends chat messages to multiple dialogs concurrently.
@@ -746,6 +793,51 @@ impl GoldenPaySession {
         Ok(())
     }
 
+    /// Fetches all chat conversations from the `/chat/` page.
+    pub async fn fetch_chat_list(&self) -> Result<Vec<ChatListItem>, GoldenPayError> {
+        let response = self.get_html(self.urls.chat_list()).await?;
+        Ok(parse_chat_list(&response.text().await?))
+    }
+
+    /// Fetches completed sales from the `/orders/sell` page.
+    pub async fn fetch_sold_orders(&self) -> Result<Vec<OrderInfo>, GoldenPayError> {
+        let response = self.get_html(self.urls.orders_sell()).await?;
+        parse_orders(&response.text().await?, self.user.id)
+    }
+
+    /// Applies the same patch to every offer in a category.
+    pub async fn edit_all_offers(
+        &self,
+        node_id: i64,
+        patch: OfferEdit,
+    ) -> Result<(), GoldenPayError> {
+        let offers = self.fetch_my_offers(node_id).await?;
+        for offer in offers {
+            self.edit_offer(node_id, offer.id, patch.clone()).await?;
+        }
+        Ok(())
+    }
+
+    /// Multiplies the price of every offer in a category by `factor` (e.g. `1.1` = +10%).
+    pub async fn scale_prices(&self, node_id: i64, factor: f64) -> Result<(), GoldenPayError> {
+        if factor <= 0.0 || !factor.is_finite() {
+            return Err(GoldenPayError::parse(
+                "scale_prices",
+                "price factor must be positive",
+            ));
+        }
+        let offers = self.fetch_my_offers(node_id).await?;
+        for offer in offers {
+            let new_price = format!("{:.2}", offer.price * factor);
+            let patch = OfferEdit {
+                price: Some(new_price),
+                ..Default::default()
+            };
+            self.edit_offer(node_id, offer.id, patch).await?;
+        }
+        Ok(())
+    }
+
     async fn request_runner(&self, payload: String) -> Result<RunnerResponse, GoldenPayError> {
         let response = self
             .post_form(
@@ -770,7 +862,7 @@ impl GoldenPaySession {
             ),
             None => None,
         };
-        request_with_retry(&self.config, build).await
+        request_with_retry(&self.config, &self.metrics, build).await
     }
 
     fn cookie_header(&self) -> String {
@@ -835,25 +927,42 @@ impl GoldenPaySession {
 
 async fn request_with_retry<F>(
     config: &GoldenPayConfig,
+    metrics: &Metrics,
     build: F,
 ) -> Result<Response, GoldenPayError>
 where
     F: Fn() -> reqwest::RequestBuilder,
 {
     for attempt in 1..=config.retry.max_attempts {
-        match ensure_success(build().send().await).await {
+        metrics.requests.fetch_add(1, Ordering::Relaxed);
+        if attempt > 1 {
+            metrics.retries.fetch_add(1, Ordering::Relaxed);
+        }
+
+        let raw_response = build().send().await;
+        let retry_after = raw_response
+            .as_ref()
+            .ok()
+            .and_then(|resp| resp.headers().get(RETRY_AFTER))
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&secs| secs > 0)
+            .map(std::time::Duration::from_secs);
+
+        match ensure_success(raw_response).await {
             Ok(response) => return Ok(response),
             Err(error) => {
                 let retryable = matches!(
                     error,
                     GoldenPayError::Http { .. }
                         | GoldenPayError::RequestFailed {
-                            status: 429 | 500 | 502 | 503 | 504,
+                            status: 408 | 429 | 500 | 502 | 503 | 504,
                             ..
                         }
                 );
 
                 if !retryable || attempt == config.retry.max_attempts {
+                    metrics.errors.fetch_add(1, Ordering::Relaxed);
                     if attempt > 1 {
                         tracing::warn!(attempt, error = %error, "request failed, no more retries");
                     }
@@ -861,7 +970,13 @@ where
                 }
 
                 tracing::warn!(attempt, error = %error, "request failed, retrying");
-                retry_sleep(attempt, config.retry.base_delay).await;
+                if let Some(ra_delay) = retry_after {
+                    let factor = 2_u32.saturating_pow(attempt.saturating_sub(1));
+                    let computed = config.retry.base_delay.saturating_mul(factor);
+                    tokio::time::sleep(computed.max(ra_delay)).await;
+                } else {
+                    retry_sleep(attempt, config.retry.base_delay).await;
+                }
             }
         }
     }
@@ -992,4 +1107,22 @@ fn parse_error_message(raw: &Value) -> Option<String> {
     }
 
     Some(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metrics_snapshot_reads_atomic_counters() {
+        let m = Metrics::default();
+        assert_eq!(m.snapshot(), MetricsSnapshot::default());
+        m.requests.fetch_add(3, Ordering::Relaxed);
+        m.retries.fetch_add(1, Ordering::Relaxed);
+        m.errors.fetch_add(1, Ordering::Relaxed);
+        let snap = m.snapshot();
+        assert_eq!(snap.requests, 3);
+        assert_eq!(snap.retries, 1);
+        assert_eq!(snap.errors, 1);
+    }
 }

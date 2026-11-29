@@ -246,7 +246,11 @@ async fn handle_request(
         headers,
     };
 
-    let event = if let Some(t) = json_value.get("type").and_then(|v| v.as_str()).or_else(|| json_value.get("event").and_then(|v| v.as_str())) {
+    let event = if let Some(t) = json_value
+        .get("type")
+        .and_then(|v| v.as_str())
+        .or_else(|| json_value.get("event").and_then(|v| v.as_str()))
+    {
         match t {
             "new_order" | "order" => {
                 if let Ok(ev) = serde_json::from_value(json_value.clone()) {

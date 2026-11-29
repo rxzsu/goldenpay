@@ -24,6 +24,10 @@ impl Urls {
         format!("{}/orders/trade", self.base())
     }
 
+    pub fn orders_sell(&self) -> String {
+        format!("{}/orders/sell", self.base())
+    }
+
     pub fn order_page(&self, order_id: &str) -> String {
         format!("{}/orders/{order_id}/", self.base())
     }
@@ -69,5 +73,9 @@ impl Urls {
 
     pub fn chat_upload(&self) -> String {
         format!("{}/chat/upload", self.base())
+    }
+
+    pub fn chat_list(&self) -> String {
+        format!("{}/chat/", self.base())
     }
 }

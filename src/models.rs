@@ -471,6 +471,19 @@ pub struct BotState {
     pub seen_messages: HashMap<String, i64>,
 }
 
+/// A chat conversation item from the `/chat/` page.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatListItem {
+    pub chat_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_message: String,
+    #[serde(default)]
+    pub unread: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

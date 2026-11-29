@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.0] - 2026-11-29
+### Added
+* **Chat List & Sold Orders**: Added `fetch_chat_list()` (`ChatListItem`) and `fetch_sold_orders()` to `GoldenPaySession` and `SessionManager`.
+* **Bulk Offer Operations**: Added `edit_all_offers()` and `scale_prices()` to `GoldenPaySession` and `SessionManager`.
+* **Client Metrics**: Added atomic `Metrics` / `MetricsSnapshot` (`requests`, `retries`, `errors`) via `client.metrics().snapshot()` and `session.metrics().snapshot()`.
+* **Retry-After Support**: HTTP `429` / `5xx` / `408` retries now respect the `Retry-After` response header.
+* **Bot Auto-Delivery**: Added `GoldenPayBot::with_auto_delivery()` to wire `DeliveryService` directly into the polling loop for new paid orders.
+* **SessionManager Parity**: Added `refund_order()`, `leave_review()`, `delete_offer()`, and `metrics()` to `SessionManager`.
+
+### Changed
+* **Cargo Features (Breaking)**: `SqliteStateStore` is now gated behind the `sqlite` feature, and TLS backends are selectable via `native-tls` (default) or `rustls`. Default features: `["native-tls", "sqlite"]`.
+* **Maintenance Status**: `2.0.0` is the final feature release for the Rust crate; active development continues in [`goldenpay-go`](https://github.com/rxzsu/goldenpay-go).
+
+### Fixed
+* Removed redundant `package.homepage` field from `Cargo.toml`.
+
 ## [1.2.1] - 2026-08-30
 ### Fixed
 * **Category Tree**: Fixed `fetch_category_tree` 404 — `Urls::lots_home` (`/lots/`) does not exist, now fetches from `/` (`home()`). `parse_category_tree` updated to support current `promo-game-list` homepage layout with fallback to legacy `category-list`.

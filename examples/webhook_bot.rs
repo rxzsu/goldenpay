@@ -1,5 +1,5 @@
-use goldenpay::webhook::{WebhookConfig, WebhookEvent, WebhookHandler, WebhookServer};
 use goldenpay::GoldenPayError;
+use goldenpay::webhook::{WebhookConfig, WebhookEvent, WebhookHandler, WebhookServer};
 
 struct MyWebhookHandler;
 
@@ -14,10 +14,7 @@ impl WebhookHandler for MyWebhookHandler {
                 );
             }
             WebhookEvent::NewMessage(msg, _) => {
-                println!(
-                    "New message in chat {}: {:?}",
-                    msg.chat_id, msg.text
-                );
+                println!("New message in chat {}: {:?}", msg.chat_id, msg.text);
             }
             WebhookEvent::RawEvent(raw) => {
                 println!("Received raw event: {}", raw.body);

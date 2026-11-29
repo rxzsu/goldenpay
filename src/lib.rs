@@ -43,23 +43,25 @@ pub use automation::{
     ProductInventory, ProductMatcher,
 };
 pub use bot::{GoldenPayBot, GoldenPayEvent};
-pub use client::{GoldenPay, GoldenPaySession};
+pub use client::{GoldenPay, GoldenPaySession, Metrics, MetricsSnapshot};
 pub use config::{GoldenPayConfig, GoldenPayConfigBuilder, RetryPolicy};
 pub use error::GoldenPayError;
 pub use event::{BotOptions, EventStream, MessageFilter};
 pub use models::{
     CategoryFilter, CategoryFilterOption, CategoryFilterType, CategoryNode, CategorySubcategory,
-    CategorySubcategoryType, ChatMessage, FetchOrderOptions, MarketOffer, Offer, OfferDetails,
-    OfferEdit, OfferField, OfferFieldOption, OfferFieldType, OfferSaveResponse, OrderInfo,
-    OrderPage, OrderStatus, PriceCalculation, ProfileReview, RaiseOffersResponse, Review,
-    RunnerChatMessage, RunnerChatNode, RunnerObject, RunnerOrdersCounters, RunnerResponse,
+    CategorySubcategoryType, ChatListItem, ChatMessage, FetchOrderOptions, MarketOffer, Offer,
+    OfferDetails, OfferEdit, OfferField, OfferFieldOption, OfferFieldType, OfferSaveResponse,
+    OrderInfo, OrderPage, OrderStatus, PriceCalculation, ProfileReview, RaiseOffersResponse,
+    Review, RunnerChatMessage, RunnerChatNode, RunnerObject, RunnerOrdersCounters, RunnerResponse,
     RunnerUnknownObject, UserInfo, WithdrawRequest,
 };
 pub use offer::OfferEditBuilder;
 pub use scheduler::{OfferGroup, OfferScheduler, ScheduleAction, ScheduleEntry, ScheduleRule};
 pub use security::{SecureString, validate_golden_key};
 pub use session::SessionManager;
-pub use storage::{JsonStateStore, MemoryStateStore, SqliteStateStore, StateStore};
+#[cfg(feature = "sqlite")]
+pub use storage::SqliteStateStore;
+pub use storage::{JsonStateStore, MemoryStateStore, StateStore};
 pub use webhook::{
     WebhookConfig, WebhookEvent, WebhookHandler, WebhookPayload, WebhookServer, compute_signature,
 };

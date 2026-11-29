@@ -4,9 +4,10 @@ use crate::client::{GoldenPay, GoldenPaySession};
 use crate::config::GoldenPayConfig;
 use crate::error::GoldenPayError;
 use crate::models::{
-    CategoryFilter, CategoryNode, CategorySubcategory, ChatMessage, FetchOrderOptions, MarketOffer,
-    Offer, OfferDetails, OfferEdit, OfferSaveResponse, OrderInfo, OrderPage, PriceCalculation,
-    ProfileReview, RaiseOffersResponse, RunnerResponse, UserInfo, WithdrawRequest,
+    CategoryFilter, CategoryNode, CategorySubcategory, ChatListItem, ChatMessage,
+    FetchOrderOptions, MarketOffer, Offer, OfferDetails, OfferEdit, OfferSaveResponse, OrderInfo,
+    OrderPage, PriceCalculation, ProfileReview, RaiseOffersResponse, RunnerResponse, UserInfo,
+    WithdrawRequest,
 };
 use crate::offer::OfferEditBuilder;
 use std::time::Duration;
@@ -127,6 +128,12 @@ impl SessionManager {
     #[must_use]
     pub fn config(&self) -> &GoldenPayConfig {
         self.session.config()
+    }
+
+    /// Returns live client request metrics.
+    #[must_use]
+    pub fn metrics(&self) -> &crate::client::Metrics {
+        self.session.metrics()
     }
 
     /// Sends a chat message to a dialog, with auto-reconnect on auth error.
@@ -352,6 +359,21 @@ impl SessionManager {
         reconnect_on_auth!(self, self.session.raise_offers(node_id))
     }
 
+    /// Refunds a paid order by ID.
+    pub async fn refund_order(&mut self, order_id: &str) -> Result<RunnerResponse, GoldenPayError> {
+        reconnect_on_auth!(self, self.session.refund_order(order_id))
+    }
+
+    /// Leaves a review for an order (rating 1..=5).
+    pub async fn leave_review(
+        &mut self,
+        order_id: &str,
+        rating: i32,
+        text: &str,
+    ) -> Result<RunnerResponse, GoldenPayError> {
+        reconnect_on_auth!(self, self.session.leave_review(order_id, rating, text))
+    }
+
     /// Sends a reply to a buyer's review for a given order.
     pub async fn reply_to_review(
         &mut self,
@@ -433,6 +455,39 @@ impl SessionManager {
         }
 
         Ok(())
+    }
+
+    /// Deletes a single offer by ID.
+    pub async fn delete_offer(
+        &mut self,
+        node_id: i64,
+        offer_id: i64,
+    ) -> Result<(), GoldenPayError> {
+        reconnect_on_auth!(self, self.session.delete_offer(node_id, offer_id))
+    }
+
+    /// Fetches all chat conversations from the `/chat/` page.
+    pub async fn fetch_chat_list(&mut self) -> Result<Vec<ChatListItem>, GoldenPayError> {
+        reconnect_on_auth!(self, self.session.fetch_chat_list())
+    }
+
+    /// Fetches completed sales from `/orders/sell`.
+    pub async fn fetch_sold_orders(&mut self) -> Result<Vec<OrderInfo>, GoldenPayError> {
+        reconnect_on_auth!(self, self.session.fetch_sold_orders())
+    }
+
+    /// Applies the same patch to every offer in a category.
+    pub async fn edit_all_offers(
+        &mut self,
+        node_id: i64,
+        patch: OfferEdit,
+    ) -> Result<(), GoldenPayError> {
+        reconnect_on_auth!(self, self.session.edit_all_offers(node_id, patch.clone()))
+    }
+
+    /// Multiplies the price of every offer in a category by `factor`.
+    pub async fn scale_prices(&mut self, node_id: i64, factor: f64) -> Result<(), GoldenPayError> {
+        reconnect_on_auth!(self, self.session.scale_prices(node_id, factor))
     }
 }
 

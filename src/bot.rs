@@ -1,16 +1,53 @@
 //! Polling bot that monitors orders and messages with state persistence.
 
+use crate::automation::{DeliveryMessageBuilder, DeliveryService, DeliveryStore, ProductMatcher};
+use crate::client::GoldenPaySession;
 use crate::error::GoldenPayError;
 use crate::event::{BotOptions, EventStream, MessageFilter};
-use crate::models::{BotState, ChatMessage, OfferEdit, OrderInfo};
+use crate::models::{BotState, ChatMessage, OfferEdit, OrderInfo, OrderStatus};
 use crate::scheduler::OfferScheduler;
 use crate::session::SessionManager;
 use crate::storage::{JsonStateStore, MemoryStateStore, StateStore};
+use async_trait::async_trait;
 use chrono::{Local, Timelike};
 use std::sync::Arc;
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+
+#[async_trait]
+trait AutoDeliveryHook: Send + Sync {
+    async fn try_deliver(&self, session: &GoldenPaySession, order: &OrderInfo);
+}
+
+struct ConfiguredAutoDelivery<M, S> {
+    service: Arc<Mutex<DeliveryService>>,
+    matcher: M,
+    store: S,
+    builder: DeliveryMessageBuilder,
+}
+
+#[async_trait]
+impl<M, S> AutoDeliveryHook for ConfiguredAutoDelivery<M, S>
+where
+    M: ProductMatcher + 'static,
+    S: DeliveryStore + 'static,
+{
+    async fn try_deliver(&self, session: &GoldenPaySession, order: &OrderInfo) {
+        let mut service = self.service.lock().await;
+        match service
+            .process_paid_order(&self.matcher, &self.store, session, &self.builder, order)
+            .await
+        {
+            Ok(res) => {
+                tracing::info!(order_id = %order.id, product = %res.delivery.product_key, "auto-delivered order");
+            }
+            Err(e) => {
+                tracing::warn!(order_id = %order.id, error = %e, "auto-delivery skipped or failed");
+            }
+        }
+    }
+}
 
 /// An event emitted by [`GoldenPayBot`] during a poll cycle.
 #[derive(Debug, Clone)]
@@ -34,6 +71,7 @@ pub struct GoldenPayBot {
     cancel_token: CancellationToken,
     concurrency_limit: Arc<Semaphore>,
     scheduler: Option<OfferScheduler>,
+    auto_delivery: Option<Arc<dyn AutoDeliveryHook>>,
 }
 
 impl GoldenPayBot {
@@ -54,6 +92,7 @@ impl GoldenPayBot {
             cancel_token: CancellationToken::new(),
             concurrency_limit: Arc::new(Semaphore::new(5)),
             scheduler: None,
+            auto_delivery: None,
         }
     }
 
@@ -73,7 +112,30 @@ impl GoldenPayBot {
             cancel_token: CancellationToken::new(),
             concurrency_limit: Arc::new(Semaphore::new(5)),
             scheduler: None,
+            auto_delivery: None,
         }
+    }
+
+    /// Attaches an automatic delivery pipeline for newly detected paid orders.
+    #[must_use]
+    pub fn with_auto_delivery<M, S>(
+        mut self,
+        service: Arc<Mutex<DeliveryService>>,
+        matcher: M,
+        store: S,
+        builder: DeliveryMessageBuilder,
+    ) -> Self
+    where
+        M: ProductMatcher + 'static,
+        S: DeliveryStore + 'static,
+    {
+        self.auto_delivery = Some(Arc::new(ConfiguredAutoDelivery {
+            service,
+            matcher,
+            store,
+            builder,
+        }));
+        self
     }
 
     /// Attaches an offer group scheduler for automatic activation/deactivation.
@@ -328,13 +390,19 @@ impl GoldenPayBot {
                 result = self.poll_once() => {
                     let events = result?;
                     for event in events {
-                        if let GoldenPayEvent::NewOrder(ref order) = event
-                            && let Some(ref welcome_msg) = self.options.auto_welcome_message {
+                        if let GoldenPayEvent::NewOrder(ref order) = event {
+                            if let Some(ref welcome_msg) = self.options.auto_welcome_message {
                                 tracing::info!(order_id = %order.id, "sending auto-welcome message");
                                 if let Err(e) = self.manager.send_message(&order.chat_id, welcome_msg).await {
                                     tracing::error!(order_id = %order.id, error = %e, "failed to send auto-welcome message");
                                 }
                             }
+                            if order.status == OrderStatus::Paid
+                                && let Some(ref hook) = self.auto_delivery
+                            {
+                                hook.try_deliver(self.manager.session(), order).await;
+                            }
+                        }
                         handler(event, self.manager.session()).await?;
                     }
 

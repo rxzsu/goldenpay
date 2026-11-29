@@ -96,10 +96,12 @@ async fn write_atomic_json(path: &std::path::Path, raw: &str) -> Result<(), Gold
 }
 
 /// SQLite-database-backed bot state store for reliable persistence.
+#[cfg(feature = "sqlite")]
 pub struct SqliteStateStore {
     conn: Arc<Mutex<rusqlite::Connection>>,
 }
 
+#[cfg(feature = "sqlite")]
 impl SqliteStateStore {
     /// Creates or opens a SQLite state store at the given path.
     pub fn new(path: impl AsRef<std::path::Path>) -> Result<Self, GoldenPayError> {
@@ -120,6 +122,7 @@ impl SqliteStateStore {
     }
 }
 
+#[cfg(feature = "sqlite")]
 #[async_trait]
 impl StateStore for SqliteStateStore {
     async fn load(&self) -> Result<BotState, GoldenPayError> {
@@ -225,6 +228,7 @@ mod tests {
         let _ = fs::remove_file(path).await;
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_store_roundtrip() {
         let path = temp_path("sqlite-state");

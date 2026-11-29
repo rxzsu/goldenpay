@@ -1,6 +1,14 @@
 # goldenpay
 
+> **Maintenance Notice:** `2.0.0` is the final feature release of the Rust SDK. Active development continues in the Go SDK: **[goldenpay-go](https://github.com/rxzsu/goldenpay-go)**.
+
 Production-oriented Rust library for FunPay automation.
+
+## Cargo features
+
+- `native-tls` *(default)* — TLS via `reqwest/native-tls`
+- `rustls` — pure-Rust TLS via `reqwest/rustls` (use `default-features = false, features = ["rustls"]`)
+- `sqlite` *(default)* — enables `SqliteStateStore` (backed by `rusqlite`)
 
 ## Included
 
